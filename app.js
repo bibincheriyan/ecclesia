@@ -7,6 +7,15 @@ let session=null,user=null,rows=[],refreshFlight=null,noticeTimer,modalPreviousF
 try{session=JSON.parse(sessionStorage.getItem(SESSION_KEY)||'null')}catch{}
 function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const https=(v,host)=>{try{const u=new URL(v);return u.protocol==='https:'&&(!host||u.hostname===host)?u.href:''}catch{return ''}};
+// Linked photographs are loaded by the viewer, never fetched by our backend.
+function photoURL(value){
+ const v=String(value||'').trim();
+ if(v.length>2000||/[\\\s\u0000-\u001f\u007f]/.test(v))return '';
+ try{const u=new URL(v),h=u.hostname;
+ if(u.protocol!=='https:'||u.username||u.password||u.port||!/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(h)||/\.(local|localhost|lan|home|internal|test|invalid|example|onion)$/i.test(h))return '';
+ return u.href.length<=2000?u.href:''
+ }catch{return ''}
+}
 const titleCase=s=>String(s||'').replace(/^./,c=>c.toUpperCase());
 function notice(message,sticky=false){clearTimeout(noticeTimer);$('status').textContent=message;if(!sticky)noticeTimer=setTimeout(()=>{$('status').textContent=''},6500)}
 function setSession(s){session=s?.access_token?s:null;try{if(session)sessionStorage.setItem(SESSION_KEY,JSON.stringify(session));else sessionStorage.removeItem(SESSION_KEY)}catch{}}
@@ -113,9 +122,36 @@ function form(type,r={},reviewSubmission=null){
  <label for="description">Description</label><textarea id="description" name="description" maxlength="20000" rows="5">${esc(r.description)}</textarea>
  <label for="sources">Sources (one HTTPS link per line)</label><textarea id="sources" name="sources" rows="3" placeholder="https://…">${esc((r.sourceList||[]).join('\n'))}</textarea>
  <label for="evidence">Evidence</label><select id="evidence" name="evidence">${['unverified','traditional','disputed',...(admin?['verified']:[])].map(v=>`<option ${v===r.status?'selected':''} value="${v}">${titleCase(v)}</option>`).join('')}</select>
- <label>Photos</label><div id="existingMedia"></div><input id="photoFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="Add photos"><p class="small">JPEG, PNG or WebP · 2 MB per photo. Only upload images you own or have permission to publish.</p><label for="photoCredit">Credit and license for new photos</label><input id="photoCredit" maxlength="500" placeholder="Photographer / source, license">
+ <fieldset class="photo-editor"><legend>Photos <span id="photoCount" class="muted"></span></legend><div id="existingMedia"></div>
+ <div class="photo-upload"><label for="photoFiles">Upload photos</label><input id="photoFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple aria-label="Upload photos"><p class="small">JPEG, PNG or WebP · 2 MB per photo.</p><label for="photoCredit">Credit and license for uploads</label><input id="photoCredit" maxlength="500" placeholder="Photographer / source, license"></div>
+ <button type="button" class="secondary" id="togglePhotoLink" aria-expanded="false" aria-controls="photoLinkEditor">+ Add photo URL</button>
+ <div id="photoLinkEditor" hidden>
+ <label for="photoURL">Direct image URL</label><input id="photoURL" type="text" inputmode="url" autocomplete="off" maxlength="2000" placeholder="https://example.org/photo.jpg">
+ <label for="photoPage">Source page URL (optional)</label><input id="photoPage" type="text" inputmode="url" autocomplete="off" maxlength="2000" placeholder="https://example.org/archive">
+ <label for="linkCaption">Caption (optional)</label><input id="linkCaption" maxlength="500" placeholder="Describe the photograph">
+ <label for="linkCredit">Photographer / source and license</label><input id="linkCredit" maxlength="500" placeholder="Author, archive, license or permission">
+ <p class="small">Linked images stay on their original website. Use a public HTTPS image link you have permission to display.</p>
+ <div class="row"><button type="button" id="savePhotoLink">Add linked photo</button><button type="button" class="secondary" id="cancelPhotoLink">Cancel link</button></div><p class="error" id="linkError" role="alert"></p></div></fieldset>
  <p id="formError" class="error" role="alert"></p><div class="actions"><button type="button" id="cancelForm">Cancel</button><button id="submitRecord" type="submit">${admin?'Publish':'Submit for review'}</button></div></form>`);
- function mediaList(){const box=$('existingMedia');box.replaceChildren();oldMedia.forEach((m,i)=>{let line=document.createElement('div');line.className='row';let label=document.createElement('span');label.textContent=m.caption||m.credit||'Photograph';let b=document.createElement('button');b.type='button';b.textContent='Remove';b.onclick=()=>{oldMedia.splice(i,1);mediaList()};line.append(label,b);box.append(line)})}mediaList();
+ function mediaList(){
+  const box=$('existingMedia');box.replaceChildren();$('photoCount').textContent=(oldMedia.length+$('photoFiles').files.length)+' / 10';
+  oldMedia.forEach((m,i)=>{let line=document.createElement('div');line.className='photo-item';let label=document.createElement('div'),name=document.createElement('span'),kind=document.createElement('small');name.textContent=m.caption||m.credit||'Photograph';kind.textContent=m.path?'Uploaded':'Linked · '+(photoURL(m.url)?new URL(photoURL(m.url)).hostname:'Image URL');label.append(name,kind);let b=document.createElement('button');b.type='button';b.className='secondary';b.textContent='Remove';b.setAttribute('aria-label','Remove photo '+(i+1));b.onclick=()=>{oldMedia.splice(i,1);mediaList()};line.append(label,b);box.append(line)})
+ }
+ const linkFields=['photoURL','photoPage','linkCaption','linkCredit'];
+ function closeLink(){for(let id of linkFields)$(id).value='';$('linkError').textContent='';$('photoLinkEditor').hidden=true;$('togglePhotoLink').setAttribute('aria-expanded','false')}
+ function addLink(){
+  let url=photoURL($('photoURL').value),page=$('photoPage').value.trim()?photoURL($('photoPage').value):url,caption=$('linkCaption').value.trim(),credit=$('linkCredit').value.trim();
+  if(!url||!page)throw Error('Use a public HTTPS image and source link, without login credentials, IP addresses or special ports.');
+  if(!credit)throw Error('Enter the photographer, source and license or permission.');
+  if(oldMedia.some(m=>m.url===url))throw Error('This image is already linked.');
+  if(oldMedia.length+$('photoFiles').files.length>=10)throw Error('Maximum 10 photographs per record.');
+  oldMedia.push({url,page,credit,caption});closeLink();mediaList();
+ }
+ $('photoFiles').onchange=mediaList;
+ $('togglePhotoLink').onclick=()=>{$('photoLinkEditor').hidden=false;$('togglePhotoLink').setAttribute('aria-expanded','true');$('photoURL').focus()};
+ $('cancelPhotoLink').onclick=closeLink;
+ $('savePhotoLink').onclick=()=>{try{addLink()}catch(e){$('linkError').textContent=e.message}};
+ mediaList();
  const layer=$('layer');if(layer){const change=()=>{$('branchField').hidden=layer.value==='world'};layer.onchange=change;change()}
  if(type==='person'){
   const addLife=(l={})=>{let div=document.createElement('div');div.className='life';div.innerHTML=`<input aria-label="Life event date" class="ld" value="${esc(l.date)}" placeholder="Date" maxlength="100"><input aria-label="Life event title" class="lt" value="${esc(l.title)}" placeholder="Event" maxlength="250"><button type="button" aria-label="Remove life event">×</button>`;div.querySelector('button').onclick=()=>div.remove();$('life').append(div)};
@@ -134,6 +170,7 @@ function form(type,r={},reviewSubmission=null){
   if(v.evidence==='verified'&&!sources.length)throw Error('Verified records need a source.');
   let life=type==='person'?[...$('life').children].map(el=>({date:el.querySelector('.ld').value.trim(),title:el.querySelector('.lt').value.trim()})).filter(l=>l.date||l.title):[];
   for(let l of life){if(!l.title)throw Error('Every life event needs a title.');parseDate(l.date)}
+  if(!$('photoLinkEditor').hidden&&linkFields.some(id=>$(id).value.trim()))addLink();
   let files=[...$('photoFiles').files],credit=$('photoCredit').value.trim();if(files.length&&!credit)throw Error('Enter photographer credit and license.');
   if(files.length+oldMedia.length>10)throw Error('Maximum 10 photographs per record.');
   for(let file of files)if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>2097152)throw Error('Choose JPEG, PNG or WebP photos under 2 MB.');
@@ -149,7 +186,14 @@ function form(type,r={},reviewSubmission=null){
 function renderMedia(container,media){
  for(let m of media||[]){const figure=document.createElement('figure'),img=document.createElement('img'),caption=document.createElement('figcaption');img.loading='lazy';img.alt=m.caption||'Historical photograph';img.referrerPolicy='no-referrer';caption.textContent=(m.caption?m.caption+' · ':'')+(m.credit||'');figure.append(img,caption);container.append(figure);
   if(m.path){request('/storage/v1/object/authenticated/ecclesia-photos/'+m.path,{raw:true}).then(res=>res.blob()).then(blob=>{if(!figure.isConnected)return;let u=URL.createObjectURL(blob);mediaUrls.push(u);img.src=u}).catch(()=>{img.remove();caption.append(' · Photo unavailable')})}
-  else if(https(m.url,'upload.wikimedia.org')){img.src=m.url;const link=https(m.page,'commons.wikimedia.org');if(link){let a=document.createElement('a');a.href=link;a.target='_blank';a.rel='noopener noreferrer';a.textContent=' · Commons source';caption.append(a)}}else img.remove()
+  else {
+   const url=photoURL(m.url),source=photoURL(m.page)||url;if(!url){img.remove();caption.append(' · Invalid photograph link');continue}
+   const host=new URL(url).hostname;figure.classList.add('linked-photo');
+   img.onerror=()=>{img.remove();caption.append(' · Image unavailable; the original website may have moved or blocked it.')};
+   const a=document.createElement('a');a.href=source;a.target='_blank';a.rel='noopener noreferrer';a.textContent=' · Source ('+new URL(source).hostname+')';caption.append(a);
+   if(host==='upload.wikimedia.org'){img.src=url}
+   else{img.hidden=true;const load=document.createElement('button');load.type='button';load.className='photo-load';load.textContent='Load photo from '+host;load.title='The external site will receive your IP address. No ECCLESIA image storage is used.';load.onclick=()=>{load.remove();img.hidden=false;img.src=url};figure.insertBefore(load,img)}
+  }
  }
 }
 function openPanel(html){closePanel();panel.innerHTML='<button class="close" aria-label="Close details">×</button>'+html;panel.firstElementChild.onclick=closePanel;panel.hidden=false}
